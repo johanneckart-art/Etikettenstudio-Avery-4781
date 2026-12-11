@@ -230,6 +230,10 @@ async function startPrint(testPrint) {
 async function checkUpdates(manual = false) {
   const dot = $("status-dot");
   const text = $("status-text");
+  const refreshBtn = $("refresh-update-btn");
+  
+  if (refreshBtn) refreshBtn.classList.add("spinning");
+  
   try {
     const result = await window.pywebview.api.check_updates();
     if (result.status === "available") {
@@ -253,6 +257,8 @@ async function checkUpdates(manual = false) {
   } catch (error) {
     dot.className = "status-dot red";
     text.textContent = "Offline";
+  } finally {
+    if (refreshBtn) refreshBtn.classList.remove("spinning");
   }
 }
 
@@ -278,6 +284,7 @@ window.addEventListener("pywebviewready", async () => {
 
 $("choose-button").addEventListener("click", () => selectMotif(false));
 $("manual-update").addEventListener("click", () => checkUpdates(true));
+$("refresh-update-btn").addEventListener("click", () => checkUpdates(true));
 $("offset-x").addEventListener("input", () => { clearTimeout(updateTimer); updateTimer = setTimeout(saveOffsets, 200); });
 $("offset-y").addEventListener("input", () => { clearTimeout(updateTimer); updateTimer = setTimeout(saveOffsets, 200); });
 $("printer-select").addEventListener("change", (event) => {

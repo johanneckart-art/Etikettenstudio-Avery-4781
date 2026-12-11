@@ -31,6 +31,32 @@ button { color: inherit; }
 .status-dot.grey { background: #59626b; box-shadow: none; }
 .version-tag { margin-left: 4px; color: var(--dim); font: 9px "DM Mono", monospace; }
 
+.refresh-mini-btn {
+    background: none;
+    border: none;
+    color: var(--dim);
+    cursor: pointer;
+    font-size: 14px;
+    padding: 0 4px;
+    line-height: 1;
+    transition: transform 0.3s ease, color 0.2s;
+    display: flex;
+    align-items: center;
+}
+
+.refresh-mini-btn:hover {
+    color: var(--accent);
+}
+
+.refresh-mini-btn.spinning {
+    animation: spin-anim 0.8s linear infinite;
+}
+
+@keyframes spin-anim {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
 .update-link { color: var(--accent); text-decoration: underline; cursor: pointer; margin-left: 8px; font-weight: bold; }
 .update-link:hover { color: #fff; }
 
