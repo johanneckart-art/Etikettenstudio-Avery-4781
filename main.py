@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import base64
 import ctypes
@@ -32,7 +32,8 @@ try:
 except ImportError:
     requests = None
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.0"
 UPDATE_URL = "https://raw.githubusercontent.com/johanneckart-art/Etikettenstudio-Avery-4781/main/version.json"
 
 
@@ -59,19 +60,19 @@ class SheetLayout:
     def validate(self) -> None:
         numeric = asdict(self)
         if any(not isinstance(value, (int, float)) or not math.isfinite(value) for value in numeric.values()):
-            raise ValueError("Alle Maße müssen Zahlen sein.")
+            raise ValueError("Alle MaÃŸe mÃ¼ssen Zahlen sein.")
         if any(value <= 0 for key, value in numeric.items() if key.endswith("_mm") and key.startswith(("sheet_", "label_"))):
-            raise ValueError("Bogen- und Etikettenmaße müssen größer als 0 sein.")
+            raise ValueError("Bogen- und EtikettenmaÃŸe mÃ¼ssen grÃ¶ÃŸer als 0 sein.")
         if self.horizontal_gap_mm < 0 or self.vertical_gap_mm < 0:
-            raise ValueError("Etikettenabstände dürfen nicht negativ sein.")
+            raise ValueError("EtikettenabstÃ¤nde dÃ¼rfen nicht negativ sein.")
         if self.columns < 1 or self.rows < 1 or self.columns > 20 or self.rows > 30:
-            raise ValueError("Das Raster muss mindestens 1 und darf höchstens 20 × 30 Etiketten enthalten.")
+            raise ValueError("Das Raster muss mindestens 1 und darf hÃ¶chstens 20 Ã— 30 Etiketten enthalten.")
         for row in range(self.rows):
             for column in range(self.columns):
                 x = self.left_mm + column * (self.label_width_mm + self.horizontal_gap_mm) + self.offset_x_mm
                 y = self.top_mm + row * (self.label_height_mm + self.vertical_gap_mm) + self.offset_y_mm
                 if x < 0 or y < 0 or x + self.label_width_mm > self.sheet_width_mm or y + self.label_height_mm > self.sheet_height_mm:
-                    raise ValueError("Der Versatz oder das Raster verschiebt mindestens ein Etikett außerhalb des A4-Bogens.")
+                    raise ValueError("Der Versatz oder das Raster verschiebt mindestens ein Etikett auÃŸerhalb des A4-Bogens.")
 
     def slots(self) -> list[tuple[float, float]]:
         return [
@@ -106,7 +107,7 @@ def render_motif(path: Path) -> tuple[bytes, tuple[int, int]]:
             xcf_module = importlib.import_module("gimpformats.GimpIOBase")
             from gimpformats.gimpXcfDocument import GimpDocument
         except ImportError as exc:
-            raise RuntimeError("Die XCF-Unterstützung fehlt. Installiere die Projektabhängigkeiten mit: python -m pip install -r requirements.txt") from exc
+            raise RuntimeError("Die XCF-UnterstÃ¼tzung fehlt. Installiere die ProjektabhÃ¤ngigkeiten mit: python -m pip install -r requirements.txt") from exc
 
         base_class = xcf_module.GimpIOBase
         original_property_decoder = base_class._propertyDecode
@@ -143,7 +144,7 @@ def render_motif(path: Path) -> tuple[bytes, tuple[int, int]]:
             base_class._propertyDecode = original_property_decoder
 
         if image.size != (document.width, document.height):
-            raise RuntimeError("Der XCF-Decoder hat eine unerwartete Motivgröße zurückgegeben.")
+            raise RuntimeError("Der XCF-Decoder hat eine unerwartete MotivgrÃ¶ÃŸe zurÃ¼ckgegeben.")
         output = io.BytesIO()
         image.save(output, format="PNG")
         return output.getvalue(), image.size
@@ -155,7 +156,7 @@ def render_motif(path: Path) -> tuple[bytes, tuple[int, int]]:
             image.save(output, format="PNG")
             return output.getvalue(), size
     except Exception as exc:
-        raise RuntimeError(f"Die Motiv-Datei konnte nicht als Bild geöffnet werden: {exc}") from exc
+        raise RuntimeError(f"Die Motiv-Datei konnte nicht als Bild geÃ¶ffnet werden: {exc}") from exc
 
 
 def _parse_cups_options(printer: str) -> list[dict[str, Any]]:
@@ -280,7 +281,7 @@ def create_pdf(
     temporary.close()
     page_width, page_height = A4
     pdf = canvas.Canvas(path, pagesize=A4, pageCompression=1)
-    pdf.setTitle("Avery Zweckform 4781 – Etikettenbogen")
+    pdf.setTitle("Avery Zweckform 4781 â€“ Etikettenbogen")
     
     # Pre-decode for reportlab
     readers = {mid: ImageReader(io.BytesIO(mbytes)) for mid, mbytes in motif_map.items()}
@@ -305,7 +306,7 @@ def create_pdf(
     if test_print:
         pdf.setFillColorRGB(0.35, 0.38, 0.43)
         pdf.setFont("Helvetica", 8)
-        pdf.drawString(10 * MM_TO_PT, 8 * MM_TO_PT, "TESTDRUCK – Rasterkontrolle")
+        pdf.drawString(10 * MM_TO_PT, 8 * MM_TO_PT, "TESTDRUCK â€“ Rasterkontrolle")
     pdf.showPage()
     pdf.save()
     return path
@@ -356,7 +357,7 @@ def create_print_image(
             draw.rectangle((x, y, x + width - 1, y + height - 1), outline="#828b95", width=2)
             draw.line((x, y, x + width, y + height), fill="#a5adb5", width=1)
             draw.line((x + width, y, x, y + height), fill="#a5adb5", width=1)
-        draw.text((round(10 * pixels_per_mm), round(8 * pixels_per_mm)), "TESTDRUCK – Rasterkontrolle", fill="#59616b")
+        draw.text((round(10 * pixels_per_mm), round(8 * pixels_per_mm)), "TESTDRUCK â€“ Rasterkontrolle", fill="#59616b")
     return page
 
 
@@ -472,7 +473,7 @@ def _windows_devmode_buffer(mode: Any, tray_value: int | None, sides: str) -> An
         raise RuntimeError(f"Unbekannte Windows-Druckertreiber-Konfiguration (DEVMODE {mode.Size}/{struct_size} Bytes).")
     driver_data = mode.DriverData
     if len(driver_data) != mode.DriverExtra:
-        raise RuntimeError("Der Druckertreiber meldet eine unvollständige DEVMODE-Konfiguration.")
+        raise RuntimeError("Der Druckertreiber meldet eine unvollstÃ¤ndige DEVMODE-Konfiguration.")
     buffer = ctypes.create_string_buffer(struct_size + len(driver_data))
     ctypes.memmove(buffer, ctypes.byref(native), struct_size)
     if driver_data:
@@ -496,15 +497,15 @@ def print_windows(
         import win32ui
         from PIL import ImageWin
     except ImportError as exc:
-        raise RuntimeError("Windows-Direktdruck benötigt pywin32 und Pillow.") from exc
+        raise RuntimeError("Windows-Direktdruck benÃ¶tigt pywin32 und Pillow.") from exc
 
     printer_handle = win32print.OpenPrinter(printer["id"])
     try:
         mode = win32print.GetPrinter(printer_handle, 2).get("pDevMode")
         if not mode:
-            raise RuntimeError("Der ausgewählte Druckertreiber stellt keine DEVMODE-Druckeinstellungen bereit.")
+            raise RuntimeError("Der ausgewÃ¤hlte Druckertreiber stellt keine DEVMODE-Druckeinstellungen bereit.")
         if sides != "one-sided" and not mode.Fields & win32con.DM_DUPLEX:
-            raise RuntimeError("Der ausgewählte Drucker unterstützt laut Treiber keinen Duplexdruck.")
+            raise RuntimeError("Der ausgewÃ¤hlte Drucker unterstÃ¼tzt laut Treiber keinen Duplexdruck.")
         mode.Fields |= win32con.DM_PAPERSIZE | win32con.DM_ORIENTATION
         if tray_value is not None:
             mode.Fields |= win32con.DM_DEFAULTSOURCE
@@ -531,13 +532,13 @@ def print_windows(
         offset_y = dc.GetDeviceCaps(win32con.PHYSICALOFFSETY)
         
         if min(dpi_x, dpi_y, paper_width, paper_height) <= 0:
-            raise RuntimeError("Der Druckertreiber meldet ungültige A4-Druckmaße.")
+            raise RuntimeError("Der Druckertreiber meldet ungÃ¼ltige A4-DruckmaÃŸe.")
             
         expected_width = round(layout.sheet_width_mm * dpi_x / 25.4)
         expected_height = round(layout.sheet_height_mm * dpi_y / 25.4)
         
         if abs(paper_width - expected_width) > round(dpi_x * 3 / 25.4) or abs(paper_height - expected_height) > round(dpi_y * 3 / 25.4):
-            raise RuntimeError("Der Druckertreiber hat A4 Hochformat nicht übernommen. Bitte A4 als Papierformat am Drucker auswählen.")
+            raise RuntimeError("Der Druckertreiber hat A4 Hochformat nicht Ã¼bernommen. Bitte A4 als Papierformat am Drucker auswÃ¤hlen.")
         
         page = create_print_image(motif_map, slots, layout, test_print, dpi=300)
         dib = ImageWin.Dib(page)
@@ -559,7 +560,7 @@ def print_windows(
             dc.AbortDoc()
         if isinstance(exc, RuntimeError):
             raise
-        raise RuntimeError(f"Der Windows-Druckertreiber konnte den Druckauftrag nicht ausführen: {exc}") from exc
+        raise RuntimeError(f"Der Windows-Druckertreiber konnte den Druckauftrag nicht ausfÃ¼hren: {exc}") from exc
     finally:
         if dc is not None:
             dc.DeleteDC()
@@ -569,7 +570,7 @@ def print_pdf(path: str, printer: dict[str, Any], sides: str = "one-sided") -> N
     if printer.get("platform") == "cups":
         lp = shutil.which("lp")
         if not lp:
-            raise RuntimeError("Der CUPS-Druckbefehl lp ist nicht verfügbar.")
+            raise RuntimeError("Der CUPS-Druckbefehl lp ist nicht verfÃ¼gbar.")
         args = [lp, "-d", printer["id"], "-o", "media=A4", "-o", f"sides={sides}"]
         if printer.get("tray_option") and printer.get("selected_tray") is not None:
             args.extend(["-o", f'{printer["tray_option"]}={printer["selected_tray"]}'])
@@ -579,8 +580,8 @@ def print_pdf(path: str, printer: dict[str, Any], sides: str = "one-sided") -> N
             raise RuntimeError((result.stderr or result.stdout or "CUPS hat den Druckauftrag abgelehnt.").strip())
         return
     if printer.get("platform") == "windows":
-        raise RuntimeError("Windows-Druckaufträge müssen direkt über den Druckertreiber gesendet werden.")
-    raise RuntimeError("Für dieses Betriebssystem ist kein Druckweg eingerichtet.")
+        raise RuntimeError("Windows-DruckauftrÃ¤ge mÃ¼ssen direkt Ã¼ber den Druckertreiber gesendet werden.")
+    raise RuntimeError("FÃ¼r dieses Betriebssystem ist kein Druckweg eingerichtet.")
 
 
 class LabelApp:
@@ -618,7 +619,7 @@ class LabelApp:
         }
 
     def check_updates(self) -> dict[str, Any]:
-        """Prüft online auf eine neuere Version."""
+        """PrÃ¼ft online auf eine neuere Version."""
         if not requests:
             return {"status": "offline", "version": APP_VERSION}
 
@@ -627,7 +628,7 @@ class LabelApp:
             if response.status_code == 200:
                 data = response.json()
                 latest = data.get("version", APP_VERSION)
-                # Einfacher String-Vergleich für SemVer (1.0.0 > 0.9.0)
+                # Einfacher String-Vergleich fÃ¼r SemVer (1.0.0 > 0.9.0)
                 if latest > APP_VERSION:
                     return {
                         "status": "available",
@@ -642,7 +643,7 @@ class LabelApp:
             return {"status": "offline", "version": APP_VERSION}
 
     def perform_update(self, download_url: str) -> bool:
-        """Lädt das Update herunter, entpackt es und startet die App neu."""
+        """LÃ¤dt das Update herunter, entpackt es und startet die App neu."""
         if not requests:
             return False
             
@@ -675,9 +676,9 @@ class LabelApp:
             if sys.platform == "win32":
                 updater_bat = temp_dir / "updater.bat"
                 # Wir nutzen xcopy /E /I /Y um alles zu kopieren
-                # /E kopiert Verzeichnisse und Unterverzeichnisse, einschließlich leerer.
+                # /E kopiert Verzeichnisse und Unterverzeichnisse, einschlieÃŸlich leerer.
                 # /I Wenn das Ziel nicht vorhanden ist und mehrere Dateien kopiert werden, wird angenommen, dass das Ziel ein Verzeichnis ist.
-                # /Y Unterdrückt die Aufforderung zur Bestätigung, dass eine vorhandene Zieldatei überschrieben werden soll.
+                # /Y UnterdrÃ¼ckt die Aufforderung zur BestÃ¤tigung, dass eine vorhandene Zieldatei Ã¼berschrieben werden soll.
                 
                 bat_content = f"""@echo off
 timeout /t 2 /nobreak > nul
@@ -711,7 +712,7 @@ rm -- "$0"
 
     def choose_motif(self, xcf_only: bool = False, allow_multiple: bool = False) -> dict[str, Any]:
         if webview is None or not webview.windows:
-            raise RuntimeError("Der Dateidialog ist nur in der Desktop-Anwendung verfügbar.")
+            raise RuntimeError("Der Dateidialog ist nur in der Desktop-Anwendung verfÃ¼gbar.")
         start = DEFAULT_IMAGE_DIR if DEFAULT_IMAGE_DIR.is_dir() else APP_DIR
         file_types = ("GIMP Dateien (*.xcf)",) if xcf_only else (
             "GIMP Dateien (*.xcf)",
@@ -755,7 +756,7 @@ rm -- "$0"
     def set_layout(self, updates: dict[str, Any]) -> dict[str, Any]:
         allowed = {"offset_x_mm", "offset_y_mm"}
         if not isinstance(updates, dict) or set(updates) - allowed:
-            raise ValueError("Ungültige Rastereinstellung.")
+            raise ValueError("UngÃ¼ltige Rastereinstellung.")
         updated = asdict(self.layout)
         for key, value in updates.items():
             updated[key] = float(value)
@@ -778,17 +779,17 @@ rm -- "$0"
         slots: list[str | None] | None = None,
     ) -> dict[str, Any]:
         if not self.printers:
-            raise RuntimeError("Es wurde kein verfügbarer Drucker gefunden.")
+            raise RuntimeError("Es wurde kein verfÃ¼gbarer Drucker gefunden.")
         printer = next((item for item in self.printers if item["id"] == printer_id), None)
         if not printer:
-            raise ValueError("Der ausgewählte Drucker ist nicht mehr verfügbar. Bitte aktualisiere die Druckerliste.")
+            raise ValueError("Der ausgewÃ¤hlte Drucker ist nicht mehr verfÃ¼gbar. Bitte aktualisiere die Druckerliste.")
         if tray_value is not None:
             tray = next((item for item in printer.get("trays", []) if str(item["value"]) == str(tray_value)), None)
             if not tray:
-                raise ValueError("Das ausgewählte Papierfach ist für diesen Drucker nicht mehr verfügbar.")
+                raise ValueError("Das ausgewÃ¤hlte Papierfach ist fÃ¼r diesen Drucker nicht mehr verfÃ¼gbar.")
             printer = {**printer, "selected_tray": tray["value"]}
         if sides not in printer.get("sides_options", ["one-sided"]):
-            raise ValueError("Die gewählte Simplex-/Duplex-Einstellung wird von diesem Drucker nicht unterstützt.")
+            raise ValueError("Die gewÃ¤hlte Simplex-/Duplex-Einstellung wird von diesem Drucker nicht unterstÃ¼tzt.")
         
         # Prepare motif mapping
         motif_map = {}
@@ -806,7 +807,7 @@ rm -- "$0"
                 slots = ["default"] * 12
         
         if not test_print and not motif_map:
-            raise ValueError("Bitte wähle zuerst mindestens ein Motiv aus.")
+            raise ValueError("Bitte wÃ¤hle zuerst mindestens ein Motiv aus.")
         
         if not slots:
             slots = [None] * 12
@@ -828,10 +829,10 @@ rm -- "$0"
 
 def main() -> None:
     if webview is None:
-        raise SystemExit("pywebview fehlt. Installiere die Abhängigkeiten mit: python -m pip install -r requirements.txt")
+        raise SystemExit("pywebview fehlt. Installiere die AbhÃ¤ngigkeiten mit: python -m pip install -r requirements.txt")
     api = LabelApp()
     window = webview.create_window(
-        "Avery 4781 – Etikettendruck",
+        "Avery 4781 â€“ Etikettendruck",
         str(APP_DIR / "ui" / "index.html"),
         js_api=api,
         width=1180,
