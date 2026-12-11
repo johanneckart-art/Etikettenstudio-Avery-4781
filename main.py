@@ -1,0 +1,681 @@
+from __future__ import annotations
+
+import base64
+import ctypes
+import io
+import importlib
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfgen import canvas
+
+try:
+    import webview
+except ImportError:
+    webview = None
+
+
+APP_DIR = Path(__file__).resolve().parent
+DEFAULT_IMAGE_DIR = Path("\\\\Walhalla\\Gemuese\\Werbung\\Etiketten")
+MM_TO_PT = 72.0 / 25.4
+
+
+@dataclass
+class SheetLayout:
+    sheet_width_mm: float = 210.0
+    sheet_height_mm: float = 297.0
+    label_width_mm: float = 97.0
+    label_height_mm: float = 42.3
+    columns: int = 2
+    rows: int = 6
+    left_mm: float = 8.0
+    top_mm: float = 21.6
+    horizontal_gap_mm: float = 0.0
+    vertical_gap_mm: float = 0.0
+    offset_x_mm: float = 0.0
+    offset_y_mm: float = 0.0
+
+    def validate(self) -> None:
+        numeric = asdict(self)
+        if any(not isinstance(value, (int, float)) or not math.isfinite(value) for value in numeric.values()):
+            raise ValueError("Alle Maße müssen Zahlen sein.")
+        if any(value <= 0 for key, value in numeric.items() if key.endswith("_mm") and key.startswith(("sheet_", "label_"))):
+            raise ValueError("Bogen- und Etikettenmaße müssen größer als 0 sein.")
+        if self.horizontal_gap_mm < 0 or self.vertical_gap_mm < 0:
+            raise ValueError("Etikettenabstände dürfen nicht negativ sein.")
+        if self.columns < 1 or self.rows < 1 or self.columns > 20 or self.rows > 30:
+            raise ValueError("Das Raster muss mindestens 1 und darf höchstens 20 × 30 Etiketten enthalten.")
+        for row in range(self.rows):
+            for column in range(self.columns):
+                x = self.left_mm + column * (self.label_width_mm + self.horizontal_gap_mm) + self.offset_x_mm
+                y = self.top_mm + row * (self.label_height_mm + self.vertical_gap_mm) + self.offset_y_mm
+                if x < 0 or y < 0 or x + self.label_width_mm > self.sheet_width_mm or y + self.label_height_mm > self.sheet_height_mm:
+                    raise ValueError("Der Versatz oder das Raster verschiebt mindestens ein Etikett außerhalb des A4-Bogens.")
+
+    def slots(self) -> list[tuple[float, float]]:
+        return [
+            (
+                self.left_mm + column * (self.label_width_mm + self.horizontal_gap_mm) + self.offset_x_mm,
+                self.top_mm + row * (self.label_height_mm + self.vertical_gap_mm) + self.offset_y_mm,
+            )
+            for row in range(self.rows)
+            for column in range(self.columns)
+        ]
+
+
+def _find_gimp() -> str | None:
+    names = ("gimp", "gimp-console", "gimp-console-3.0", "gimp-3.0")
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    if sys.platform == "win32":
+        roots = (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"))
+        for root in filter(None, roots):
+            for candidate in (Path(root) / "GIMP" / "3" / "bin" / "gimp-3.0.exe", Path(root) / "GIMP 2" / "bin" / "gimp-console-2.10.exe"):
+                if candidate.is_file():
+                    return str(candidate)
+    return None
+
+
+def render_motif(path: Path) -> tuple[bytes, tuple[int, int]]:
+    source = path
+    if path.suffix.lower() == ".xcf":
+        try:
+            xcf_module = importlib.import_module("gimpformats.GimpIOBase")
+            from gimpformats.gimpXcfDocument import GimpDocument
+        except ImportError as exc:
+            raise RuntimeError("Die XCF-Unterstützung fehlt. Installiere die Projektabhängigkeiten mit: python -m pip install -r requirements.txt") from exc
+
+        base_class = xcf_module.GimpIOBase
+        original_property_decoder = base_class._propertyDecode
+
+        def decode_unknown_xcf_properties(document: Any, property_id: int, data: bytearray) -> int:
+            if property_id >= len(xcf_module.ImageProperties):
+                return len(data)
+            return original_property_decoder(document, property_id, data)
+
+        try:
+            base_class._propertyDecode = decode_unknown_xcf_properties
+            document = GimpDocument(str(path))
+            image = document.image.convert("RGBA")
+        except Exception as decoder_error:
+            gimp = _find_gimp()
+            if not gimp:
+                raise RuntimeError(
+                    f"Die XCF-Datei konnte nicht gerendert werden ({decoder_error}). "
+                    "Installiere GIMP als Fallback oder verwende PNG."
+                ) from decoder_error
+            with tempfile.TemporaryDirectory(prefix="avery-label-") as directory:
+                rendered = Path(directory) / "motif.png"
+                command = [gimp, "--no-interface", "--no-splash", f"--export-filename={rendered}", str(path)]
+                try:
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+                except subprocess.TimeoutExpired as exc:
+                    raise RuntimeError("GIMP hat das XCF-Bild nach 120 Sekunden nicht exportiert.") from exc
+                if result.returncode != 0 or not rendered.is_file():
+                    details = (result.stderr or result.stdout or "").strip()
+                    raise RuntimeError("GIMP konnte die XCF-Datei nicht automatisch rendern." + (f" {details[-500:]}" if details else ""))
+                with Image.open(rendered) as fallback_image:
+                    image = fallback_image.convert("RGBA")
+        finally:
+            base_class._propertyDecode = original_property_decoder
+
+        if image.size != (document.width, document.height):
+            raise RuntimeError("Der XCF-Decoder hat eine unerwartete Motivgröße zurückgegeben.")
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        return output.getvalue(), image.size
+    try:
+        with Image.open(source) as image:
+            image = image.convert("RGBA")
+            size = image.size
+            output = io.BytesIO()
+            image.save(output, format="PNG")
+            return output.getvalue(), size
+    except Exception as exc:
+        raise RuntimeError(f"Die Motiv-Datei konnte nicht als Bild geöffnet werden: {exc}") from exc
+
+
+def _parse_cups_options(printer: str) -> list[dict[str, Any]]:
+    try:
+        result = subprocess.run(["lpoptions", "-p", printer, "-l"], capture_output=True, text=True, timeout=8, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    options: list[dict[str, Any]] = []
+    for line in result.stdout.splitlines():
+        match = re.match(r"^([^/\s:]+)(?:/[^:]+)?:\s*(.*)$", line.strip())
+        if not match:
+            continue
+        key, raw_values = match.groups()
+        values = []
+        default = None
+        for item in raw_values.split():
+            is_default = item.startswith("*")
+            value = item.lstrip("*")
+            values.append(value)
+            if is_default:
+                default = value
+        if values:
+            options.append({"key": key, "values": values, "default": default})
+    return options
+
+
+def _cups_printers() -> list[dict[str, Any]]:
+    if not shutil.which("lpstat"):
+        return []
+    try:
+        result = subprocess.run(["lpstat", "-p"], capture_output=True, text=True, timeout=8, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    printers: list[dict[str, Any]] = []
+    for line in result.stdout.splitlines():
+        match = re.match(r"printer\s+(\S+)\s+", line)
+        if not match:
+            continue
+        name = match.group(1)
+        options = _parse_cups_options(name)
+        source = next((option for option in options if option["key"].lower() in ("inputslot", "inputbin", "media-source")), None)
+        sides = next((option for option in options if option["key"].lower() == "sides"), None)
+        sides_options = sides["values"] if sides else ["one-sided"]
+        trays = []
+        if source:
+            trays = [{"name": value, "value": value, "option": source["key"]} for value in source["values"]]
+        preferred = next((tray for tray in trays if re.search(r"multi.?purpose|multipurpose|bypass|mehrzweck|\bmp\b", tray["name"], re.I)), None)
+        printers.append({
+            "id": name,
+            "name": name,
+            "trays": trays,
+            "selected_tray": preferred["value"] if preferred else (source["default"] if source else None),
+            "tray_option": source["key"] if source else None,
+            "sides_options": sides_options,
+            "simplex_available": "one-sided" in sides_options,
+            "duplex_available": any(value.startswith("two-sided-") for value in sides_options),
+            "platform": "cups",
+        })
+    return printers
+
+
+def get_printers() -> list[dict[str, Any]]:
+    if sys.platform.startswith("linux") or sys.platform == "darwin":
+        return _cups_printers()
+    if sys.platform == "win32":
+        try:
+            import win32con
+            import win32print
+        except ImportError:
+            return []
+        flags = win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS
+        printers = []
+        for item in win32print.EnumPrinters(flags, None, 2):
+            name = item["pPrinterName"]
+            trays = []
+            settings_error = None
+            try:
+                handle = win32print.OpenPrinter(name)
+                try:
+                    names = win32print.DeviceCapabilities(name, item.get("pPortName"), win32con.DC_BINNAMES)
+                    bins = win32print.DeviceCapabilities(name, item.get("pPortName"), win32con.DC_BINS)
+                    trays = [{"name": tray.strip(), "value": int(bin_id), "option": "DefaultSource"} for tray, bin_id in zip(names or [], bins or [])]
+                    mode = win32print.GetPrinter(handle, 2).get("pDevMode")
+                    duplex_available = bool(mode and mode.Fields & win32con.DM_DUPLEX)
+                finally:
+                    win32print.ClosePrinter(handle)
+            except Exception as exc:
+                trays = []
+                duplex_available = False
+                settings_error = f"{type(exc).__name__}: {exc}"
+            preferred = next((tray for tray in trays if re.search(r"multi.?purpose|multipurpose|bypass|mehrzweck|\bmp\b", tray["name"], re.I)), None)
+            sides_options = ["one-sided"]
+            if duplex_available:
+                sides_options.extend(["two-sided-long-edge", "two-sided-short-edge"])
+            printers.append({
+                "id": name,
+                "name": name,
+                "trays": trays,
+                "selected_tray": preferred["value"] if preferred else (trays[0]["value"] if trays else None),
+                "tray_option": "DefaultSource" if trays else None,
+                "simplex_available": True,
+                "duplex_available": duplex_available,
+                "sides_options": sides_options,
+                "settings_error": settings_error,
+                "platform": "windows",
+            })
+        return printers
+    return []
+
+
+def create_pdf(image_bytes: bytes | None, layout: SheetLayout, test_print: bool = False) -> str:
+    layout.validate()
+    temporary = tempfile.NamedTemporaryFile(prefix="avery-4781-", suffix=".pdf", delete=False)
+    path = temporary.name
+    temporary.close()
+    page_width, page_height = A4
+    pdf = canvas.Canvas(path, pagesize=A4, pageCompression=1)
+    pdf.setTitle("Avery Zweckform 4781 – Etikettenbogen")
+    if image_bytes and not test_print:
+        reader = ImageReader(io.BytesIO(image_bytes))
+    else:
+        reader = None
+    for x_mm, top_mm in layout.slots():
+        x = x_mm * MM_TO_PT
+        y = page_height - (top_mm + layout.label_height_mm) * MM_TO_PT
+        width = layout.label_width_mm * MM_TO_PT
+        height = layout.label_height_mm * MM_TO_PT
+        if reader:
+            pdf.drawImage(reader, x, y, width, height, preserveAspectRatio=False, mask="auto")
+        if test_print:
+            pdf.setStrokeColorRGB(0.55, 0.58, 0.62)
+            pdf.setLineWidth(0.35)
+            pdf.rect(x, y, width, height)
+            pdf.line(x, y, x + width, y + height)
+            pdf.line(x + width, y, x, y + height)
+    if test_print:
+        pdf.setFillColorRGB(0.35, 0.38, 0.43)
+        pdf.setFont("Helvetica", 8)
+        pdf.drawString(10 * MM_TO_PT, 8 * MM_TO_PT, "TESTDRUCK – Rasterkontrolle")
+    pdf.showPage()
+    pdf.save()
+    return path
+
+
+def create_print_image(
+    image_bytes: bytes | None,
+    layout: SheetLayout,
+    test_print: bool,
+    dpi: int = 300,
+) -> Image.Image:
+    layout.validate()
+    pixels_per_mm = dpi / 25.4
+    page = Image.new(
+        "RGB",
+        (round(layout.sheet_width_mm * pixels_per_mm), round(layout.sheet_height_mm * pixels_per_mm)),
+        "white",
+    )
+    if image_bytes and not test_print:
+        with Image.open(io.BytesIO(image_bytes)) as source:
+            motif = source.convert("RGBA")
+        for x_mm, top_mm in layout.slots():
+            x = round(x_mm * pixels_per_mm)
+            y = round(top_mm * pixels_per_mm)
+            width = round(layout.label_width_mm * pixels_per_mm)
+            height = round(layout.label_height_mm * pixels_per_mm)
+            resized = motif.resize((width, height), Image.Resampling.LANCZOS)
+            page.paste(resized, (x, y), resized.getchannel("A"))
+    if test_print:
+        draw = ImageDraw.Draw(page)
+        for x_mm, top_mm in layout.slots():
+            x = round(x_mm * pixels_per_mm)
+            y = round(top_mm * pixels_per_mm)
+            width = round(layout.label_width_mm * pixels_per_mm)
+            height = round(layout.label_height_mm * pixels_per_mm)
+            draw.rectangle((x, y, x + width - 1, y + height - 1), outline="#828b95", width=2)
+            draw.line((x, y, x + width, y + height), fill="#a5adb5", width=1)
+            draw.line((x + width, y, x, y + height), fill="#a5adb5", width=1)
+        draw.text((round(10 * pixels_per_mm), round(8 * pixels_per_mm)), "TESTDRUCK – Rasterkontrolle", fill="#59616b")
+    return page
+
+
+def _windows_devmode_buffer(mode: Any, tray_value: int | None, sides: str) -> Any:
+    from ctypes import wintypes
+
+    class PointL(ctypes.Structure):
+        _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+    class PaperMode(ctypes.Structure):
+        _fields_ = [
+            ("orientation", wintypes.SHORT),
+            ("paper_size", wintypes.SHORT),
+            ("paper_length", wintypes.SHORT),
+            ("paper_width", wintypes.SHORT),
+            ("scale", wintypes.SHORT),
+            ("copies", wintypes.SHORT),
+            ("default_source", wintypes.SHORT),
+            ("print_quality", wintypes.SHORT),
+        ]
+
+    class DisplayMode(ctypes.Structure):
+        _fields_ = [
+            ("orientation", wintypes.DWORD),
+            ("fixed_output", wintypes.DWORD),
+        ]
+
+    class ModeUnion(ctypes.Union):
+        _fields_ = [
+            ("position", PointL),
+            ("display", DisplayMode),
+            ("paper", PaperMode),
+        ]
+
+    class DevModeW(ctypes.Structure):
+        _fields_ = [
+            ("device_name", wintypes.WCHAR * 32),
+            ("spec_version", wintypes.WORD),
+            ("driver_version", wintypes.WORD),
+            ("size", wintypes.WORD),
+            ("driver_extra", wintypes.WORD),
+            ("fields", wintypes.DWORD),
+            ("union", ModeUnion),
+            ("color", wintypes.SHORT),
+            ("duplex", wintypes.SHORT),
+            ("y_resolution", wintypes.SHORT),
+            ("tt_option", wintypes.SHORT),
+            ("collate", wintypes.SHORT),
+            ("form_name", wintypes.WCHAR * 32),
+            ("log_pixels", wintypes.WORD),
+            ("bits_per_pixel", wintypes.DWORD),
+            ("pixels_width", wintypes.DWORD),
+            ("pixels_height", wintypes.DWORD),
+            ("display_flags", wintypes.DWORD),
+            ("display_frequency", wintypes.DWORD),
+            ("icm_method", wintypes.DWORD),
+            ("icm_intent", wintypes.DWORD),
+            ("media_type", wintypes.DWORD),
+            ("dither_type", wintypes.DWORD),
+            ("reserved1", wintypes.DWORD),
+            ("reserved2", wintypes.DWORD),
+            ("panning_width", wintypes.DWORD),
+            ("panning_height", wintypes.DWORD),
+        ]
+
+    import win32con
+
+    native = DevModeW()
+    native.device_name = mode.DeviceName
+    native.spec_version = mode.SpecVersion
+    native.driver_version = mode.DriverVersion
+    native.size = mode.Size
+    native.driver_extra = mode.DriverExtra
+    native.fields = mode.Fields | win32con.DM_PAPERSIZE | win32con.DM_ORIENTATION
+    native.union.paper.orientation = win32con.DMORIENT_PORTRAIT
+    native.union.paper.paper_size = win32con.DMPAPER_A4
+    native.union.paper.paper_length = mode.PaperLength
+    native.union.paper.paper_width = mode.PaperWidth
+    native.union.paper.scale = mode.Scale
+    native.union.paper.copies = mode.Copies
+    native.union.paper.default_source = int(tray_value) if tray_value is not None else mode.DefaultSource
+    native.union.paper.print_quality = mode.PrintQuality
+    native.color = mode.Color
+    if mode.Fields & win32con.DM_DUPLEX:
+        if sides == "one-sided":
+            native.duplex = win32con.DMDUP_SIMPLEX
+        elif sides == "two-sided-long-edge":
+            native.duplex = win32con.DMDUP_VERTICAL
+        elif sides == "two-sided-short-edge":
+            native.duplex = win32con.DMDUP_HORIZONTAL
+        native.fields |= win32con.DM_DUPLEX
+    native.y_resolution = mode.YResolution
+    native.tt_option = mode.TTOption
+    native.collate = mode.Collate
+    native.form_name = mode.FormName
+    native.log_pixels = mode.LogPixels
+    native.bits_per_pixel = mode.BitsPerPel
+    native.pixels_width = mode.PelsWidth
+    native.pixels_height = mode.PelsHeight
+    native.display_flags = mode.DisplayFlags
+    native.display_frequency = mode.DisplayFrequency
+    native.icm_method = mode.ICMMethod
+    native.icm_intent = mode.ICMIntent
+    native.media_type = mode.MediaType
+    native.dither_type = mode.DitherType
+    native.reserved1 = mode.Reserved1
+    native.reserved2 = mode.Reserved2
+    native.panning_width = mode.PanningWidth
+    native.panning_height = mode.PanningHeight
+
+    struct_size = ctypes.sizeof(native)
+    if struct_size != mode.Size:
+        raise RuntimeError(f"Unbekannte Windows-Druckertreiber-Konfiguration (DEVMODE {mode.Size}/{struct_size} Bytes).")
+    driver_data = mode.DriverData
+    if len(driver_data) != mode.DriverExtra:
+        raise RuntimeError("Der Druckertreiber meldet eine unvollständige DEVMODE-Konfiguration.")
+    buffer = ctypes.create_string_buffer(struct_size + len(driver_data))
+    ctypes.memmove(buffer, ctypes.byref(native), struct_size)
+    if driver_data:
+        ctypes.memmove(ctypes.addressof(buffer) + struct_size, driver_data, len(driver_data))
+    return buffer
+
+
+def print_windows(
+    image_bytes: bytes | None,
+    layout: SheetLayout,
+    printer: dict[str, Any],
+    test_print: bool,
+    tray_value: int | None,
+    sides: str,
+) -> None:
+    from ctypes import wintypes
+
+    try:
+        import win32con
+        import win32print
+        import win32ui
+        from PIL import ImageWin
+    except ImportError as exc:
+        raise RuntimeError("Windows-Direktdruck benötigt pywin32 und Pillow.") from exc
+
+    printer_handle = win32print.OpenPrinter(printer["id"])
+    try:
+        mode = win32print.GetPrinter(printer_handle, 2).get("pDevMode")
+        if not mode:
+            raise RuntimeError("Der ausgewählte Druckertreiber stellt keine DEVMODE-Druckeinstellungen bereit.")
+        if sides != "one-sided" and not mode.Fields & win32con.DM_DUPLEX:
+            raise RuntimeError("Der ausgewählte Drucker unterstützt laut Treiber keinen Duplexdruck.")
+        mode.Fields |= win32con.DM_PAPERSIZE | win32con.DM_ORIENTATION
+        if tray_value is not None:
+            mode.Fields |= win32con.DM_DEFAULTSOURCE
+        mode_buffer = _windows_devmode_buffer(mode, tray_value, sides)
+    finally:
+        win32print.ClosePrinter(printer_handle)
+
+    create_dc = ctypes.windll.gdi32.CreateDCW
+    create_dc.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p]
+    create_dc.restype = ctypes.c_void_p
+    hdc = create_dc("WINSPOOL", printer["id"], None, ctypes.byref(mode_buffer))
+    if not hdc:
+        raise ctypes.WinError(ctypes.get_last_error())
+    dc = None
+    document_started = False
+    try:
+        dc = win32ui.CreateDCFromHandle(hdc)
+        dpi_x = dc.GetDeviceCaps(win32con.LOGPIXELSX)
+        dpi_y = dc.GetDeviceCaps(win32con.LOGPIXELSY)
+        paper_width = dc.GetDeviceCaps(win32con.PHYSICALWIDTH)
+        paper_height = dc.GetDeviceCaps(win32con.PHYSICALHEIGHT)
+        offset_x = dc.GetDeviceCaps(win32con.PHYSICALOFFSETX)
+        offset_y = dc.GetDeviceCaps(win32con.PHYSICALOFFSETY)
+        if min(dpi_x, dpi_y, paper_width, paper_height) <= 0:
+            raise RuntimeError("Der Druckertreiber meldet ungültige A4-Druckmaße.")
+        expected_width = round(layout.sheet_width_mm * dpi_x / 25.4)
+        expected_height = round(layout.sheet_height_mm * dpi_y / 25.4)
+        if abs(paper_width - expected_width) > round(dpi_x * 3 / 25.4) or abs(paper_height - expected_height) > round(dpi_y * 3 / 25.4):
+            raise RuntimeError("Der Druckertreiber hat A4 Hochformat nicht übernommen. Bitte A4 als Papierformat am Drucker auswählen.")
+        page = create_print_image(image_bytes, layout, test_print, dpi=300)
+        dib = ImageWin.Dib(page)
+        destination = (
+            -offset_x,
+            -offset_y,
+            round(paper_width - offset_x),
+            round(paper_height - offset_y),
+        )
+        dc.StartDoc("Avery Zweckform 4781")
+        document_started = True
+        dc.StartPage()
+        dib.draw(hdc, destination)
+        dc.EndPage()
+        dc.EndDoc()
+        document_started = False
+    except Exception as exc:
+        if document_started and dc is not None:
+            dc.AbortDoc()
+        if isinstance(exc, RuntimeError):
+            raise
+        raise RuntimeError(f"Der Windows-Druckertreiber konnte den Druckauftrag nicht ausführen: {exc}") from exc
+    finally:
+        if dc is not None:
+            dc.DeleteDC()
+
+
+def print_pdf(path: str, printer: dict[str, Any], sides: str = "one-sided") -> None:
+    if printer.get("platform") == "cups":
+        lp = shutil.which("lp")
+        if not lp:
+            raise RuntimeError("Der CUPS-Druckbefehl lp ist nicht verfügbar.")
+        args = [lp, "-d", printer["id"], "-o", "media=A4", "-o", f"sides={sides}"]
+        if printer.get("tray_option") and printer.get("selected_tray") is not None:
+            args.extend(["-o", f'{printer["tray_option"]}={printer["selected_tray"]}'])
+        args.append(path)
+        result = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+        if result.returncode != 0:
+            raise RuntimeError((result.stderr or result.stdout or "CUPS hat den Druckauftrag abgelehnt.").strip())
+        return
+    if printer.get("platform") == "windows":
+        raise RuntimeError("Windows-Druckaufträge müssen direkt über den Druckertreiber gesendet werden.")
+    raise RuntimeError("Für dieses Betriebssystem ist kein Druckweg eingerichtet.")
+
+
+class LabelApp:
+    def __init__(self) -> None:
+        self.layout = SheetLayout()
+        self.motif_path: Path | None = None
+        self.image_bytes: bytes | None = None
+        self.image_size: tuple[int, int] | None = None
+        self.printers = get_printers()
+
+    def get_initial_state(self) -> dict[str, Any]:
+        existing_default = DEFAULT_IMAGE_DIR if DEFAULT_IMAGE_DIR.is_dir() else APP_DIR
+        directory_message = None
+        if not DEFAULT_IMAGE_DIR.is_dir():
+            directory_message = (
+                f"Der Netzwerkordner {DEFAULT_IMAGE_DIR} ist nicht erreichbar; "
+                "die Dateiauswahl startet stattdessen im Projektordner."
+            )
+        preferred_printer = next(
+            (printer for printer in self.printers if "iR-ADV C3530" in printer["name"]),
+            self.printers[0] if self.printers else None,
+        )
+        return {
+            "layout": asdict(self.layout),
+            "defaultDirectory": str(DEFAULT_IMAGE_DIR),
+            "pickerDirectory": str(existing_default),
+            "defaultDirectoryExists": DEFAULT_IMAGE_DIR.is_dir(),
+            "motifPath": None,
+            "imageData": None,
+            "imageSize": None,
+            "printers": self.printers,
+            "selectedPrinter": preferred_printer["id"] if preferred_printer else None,
+            "message": directory_message,
+        }
+
+    def choose_motif(self, xcf_only: bool = False) -> dict[str, Any]:
+        if webview is None or not webview.windows:
+            raise RuntimeError("Der Dateidialog ist nur in der Desktop-Anwendung verfügbar.")
+        start = DEFAULT_IMAGE_DIR if DEFAULT_IMAGE_DIR.is_dir() else APP_DIR
+        file_types = ("GIMP Dateien (*.xcf)",) if xcf_only else (
+            "Bilddateien (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff)",
+            "GIMP Dateien (*.xcf)",
+            "Alle Dateien (*.*)",
+        )
+        selection = webview.windows[0].create_file_dialog(
+            webview.OPEN_DIALOG,
+            allow_multiple=False,
+            directory=str(start),
+            file_types=file_types,
+        )
+        if not selection:
+            return {"cancelled": True}
+        path = Path(selection[0]).resolve()
+        data, size = render_motif(path)
+        self.motif_path = path
+        self.image_bytes = data
+        self.image_size = size
+        encoded = base64.b64encode(data).decode("ascii")
+        return {
+            "cancelled": False,
+            "path": str(path),
+            "size": list(size),
+            "dataUrl": f"data:image/png;base64,{encoded}",
+        }
+
+    def set_layout(self, updates: dict[str, Any]) -> dict[str, Any]:
+        allowed = {"offset_x_mm", "offset_y_mm"}
+        if not isinstance(updates, dict) or set(updates) - allowed:
+            raise ValueError("Ungültige Rastereinstellung.")
+        updated = asdict(self.layout)
+        for key, value in updates.items():
+            updated[key] = float(value)
+        candidate = SheetLayout(**updated)
+        candidate.validate()
+        self.layout = candidate
+        return asdict(self.layout)
+
+    def refresh_printers(self) -> list[dict[str, Any]]:
+        self.printers = get_printers()
+        return self.printers
+
+    def print_sheet(
+        self,
+        printer_id: str | None,
+        test_print: bool = False,
+        tray_value: str | int | None = None,
+        sides: str = "one-sided",
+    ) -> dict[str, Any]:
+        if not self.printers:
+            raise RuntimeError("Es wurde kein verfügbarer Drucker gefunden.")
+        printer = next((item for item in self.printers if item["id"] == printer_id), None)
+        if not printer:
+            raise ValueError("Der ausgewählte Drucker ist nicht mehr verfügbar. Bitte aktualisiere die Druckerliste.")
+        if tray_value is not None:
+            tray = next((item for item in printer.get("trays", []) if str(item["value"]) == str(tray_value)), None)
+            if not tray:
+                raise ValueError("Das ausgewählte Papierfach ist für diesen Drucker nicht mehr verfügbar.")
+            printer = {**printer, "selected_tray": tray["value"]}
+        if sides not in printer.get("sides_options", ["one-sided"]):
+            raise ValueError("Die gewählte Simplex-/Duplex-Einstellung wird von diesem Drucker nicht unterstützt.")
+        if not test_print and not self.image_bytes:
+            raise ValueError("Bitte wähle zuerst ein Motiv aus.")
+        if printer["platform"] == "windows":
+            print_windows(self.image_bytes, self.layout, printer, test_print, printer.get("selected_tray"), sides)
+            return {"ok": True, "testPrint": test_print, "printer": printer["name"], "sides": sides}
+        pdf_path = create_pdf(self.image_bytes, self.layout, test_print)
+        try:
+            print_pdf(pdf_path, printer, sides)
+        finally:
+            try:
+                os.unlink(pdf_path)
+            except OSError:
+                pass
+        return {"ok": True, "testPrint": test_print, "printer": printer["name"], "sides": sides}
+
+
+def main() -> None:
+    if webview is None:
+        raise SystemExit("pywebview fehlt. Installiere die Abhängigkeiten mit: python -m pip install -r requirements.txt")
+    api = LabelApp()
+    window = webview.create_window(
+        "Avery 4781 – Etikettendruck",
+        str(APP_DIR / "ui" / "index.html"),
+        js_api=api,
+        width=1180,
+        height=800,
+        min_size=(920, 680),
+        background_color="#101317",
+    )
+    webview.start(debug=False, http_server=False)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+.copilot/
+*.pdf
+*.log
+.vscode/
+.idea/
+dist/
+build/
+*.spec
