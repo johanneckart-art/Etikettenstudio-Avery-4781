@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,14 @@ try:
     import webview
 except ImportError:
     webview = None
+
+try:
+    import requests
+except ImportError:
+    requests = None
+
+APP_VERSION = "1.0.0"
+UPDATE_URL = "https://raw.githubusercontent.com/johanneckart-art/Etikettenstudio-Avery-4781/main/version.json"
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -578,7 +588,31 @@ class LabelApp:
             "printers": self.printers,
             "selectedPrinter": preferred_printer["id"] if preferred_printer else None,
             "message": directory_message,
+            "version": APP_VERSION,
         }
+
+    def check_updates(self) -> dict[str, Any]:
+        """Prüft online auf eine neuere Version."""
+        if not requests:
+            return {"status": "offline", "version": APP_VERSION}
+
+        try:
+            response = requests.get(UPDATE_URL, timeout=4)
+            if response.status_code == 200:
+                data = response.json()
+                latest = data.get("version", APP_VERSION)
+                # Einfacher String-Vergleich für SemVer (1.0.0 > 0.9.0)
+                if latest > APP_VERSION:
+                    return {
+                        "status": "available",
+                        "latest_version": latest,
+                        "current_version": APP_VERSION,
+                        "url": data.get("url"),
+                    }
+                return {"status": "up_to_date", "version": APP_VERSION}
+            return {"status": "offline", "version": APP_VERSION}
+        except Exception:
+            return {"status": "offline", "version": APP_VERSION}
 
     def choose_motif(self, xcf_only: bool = False) -> dict[str, Any]:
         if webview is None or not webview.windows:

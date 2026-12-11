@@ -14,7 +14,11 @@
         <span class="brand-mark">A</span>
         <span><strong>Etikettenstudio</strong><small>AVERY ZWECKFORM 4781</small></span>
       </a>
-      <div class="top-status"><span class="status-dot"></span> Lokal auf diesem Gerät</div>
+      <div class="top-status">
+        <span id="status-dot" class="status-dot"></span>
+        <span id="status-text">Prüfe Updates...</span>
+        <span id="version-tag" class="version-tag"></span>
+      </div>
     </header>
 
     <section class="intro">
@@ -72,7 +76,10 @@
       </section>
     </section>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <footer><span>ETIKETTENSTUDIO <i>·</i> OFFLINE-DESKTOP-APP</span><span>AVERY ZWECKFORM 4781 <b>·</b> 97 × 42,3 mm</span></footer>
+    <footer>
+      <span>ETIKETTENSTUDIO <i>·</i> OFFLINE-DESKTOP-APP <i>·</i> <button id="manual-update" style="background:none;border:none;color:inherit;padding:0;cursor:pointer;text-decoration:underline;">Auf Updates prüfen</button></span>
+      <span>AVERY ZWECKFORM 4781 <b>·</b> 97 × 42,3 mm</span>
+    </footer>
   </main>
   <script src="app.js"></script>
 </body>

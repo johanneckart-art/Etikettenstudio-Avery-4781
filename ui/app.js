@@ -5,7 +5,9 @@ const state = {
   printers: [],
   selectedPrinter: null,
   selectedSides: "one-sided",
-  toastTimer: null
+  toastTimer: null,
+  lastIgnoredVersion: null,
+  version: "1.0.0"
 };
 
 const $ = (id) => document.getElementById(id);
@@ -225,17 +227,49 @@ async function startPrint(testPrint) {
   }
 }
 
+async function checkUpdates(manual = false) {
+  const dot = $("status-dot");
+  const text = $("status-text");
+  try {
+    const result = await window.pywebview.api.check_updates();
+    if (result.status === "available") {
+      dot.className = "status-dot yellow";
+      text.innerHTML = `v${result.latest_version} verfügbar! <a href="${result.url}" target="_blank" class="update-link">Jetzt laden</a>`;
+      if (!manual && state.lastIgnoredVersion !== result.latest_version) {
+        const wantsUpdate = await window.confirm(`Eine neue Version (v${result.latest_version}) ist verfügbar. Jetzt herunterladen?`);
+        if (!wantsUpdate) {
+          state.lastIgnoredVersion = result.latest_version;
+          dot.className = "status-dot grey";
+          text.textContent = "Neuere Version verfügbar!!";
+        }
+      }
+    } else if (result.status === "up_to_date") {
+      dot.className = "status-dot green";
+      text.textContent = "Am neuesten Stand";
+    } else {
+      dot.className = "status-dot red";
+      text.textContent = "Offline";
+    }
+  } catch (error) {
+    dot.className = "status-dot red";
+    text.textContent = "Offline";
+  }
+}
+
 window.addEventListener("pywebviewready", async () => {
   try {
     const initial = await window.pywebview.api.get_initial_state();
     state.layout = initial.layout;
     state.printers = initial.printers;
     state.selectedPrinter = initial.selectedPrinter;
+    state.version = initial.version;
     $("offset-x").value = initial.layout.offset_x_mm.toFixed(1);
     $("offset-y").value = initial.layout.offset_y_mm.toFixed(1);
+    $("version-tag").textContent = `v${state.version}`;
     renderPrinters(initial.printers, initial.selectedPrinter);
     if (initial.message) showToast(initial.message);
     drawPreview();
+    checkUpdates(false);
     await selectMotif(true);
   } catch (error) {
     showToast(error.message || String(error), true);
@@ -243,6 +277,7 @@ window.addEventListener("pywebviewready", async () => {
 });
 
 $("choose-button").addEventListener("click", () => selectMotif(false));
+$("manual-update").addEventListener("click", () => checkUpdates(true));
 $("offset-x").addEventListener("input", () => { clearTimeout(updateTimer); updateTimer = setTimeout(saveOffsets, 200); });
 $("offset-y").addEventListener("input", () => { clearTimeout(updateTimer); updateTimer = setTimeout(saveOffsets, 200); });
 $("printer-select").addEventListener("change", (event) => {
