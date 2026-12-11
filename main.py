@@ -832,7 +832,7 @@ def main() -> None:
         raise SystemExit("pywebview fehlt. Installiere die AbhÃ¤ngigkeiten mit: python -m pip install -r requirements.txt")
     api = LabelApp()
     window = webview.create_window(
-        "Avery 4781 â€“ Etikettendruck",
+        "EtikettenStudio",
         str(APP_DIR / "ui" / "index.html"),
         js_api=api,
         width=1180,
