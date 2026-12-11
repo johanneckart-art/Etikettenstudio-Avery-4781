@@ -32,7 +32,7 @@ try:
 except ImportError:
     requests = None
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 UPDATE_URL = "https://raw.githubusercontent.com/johanneckart-art/Etikettenstudio-Avery-4781/main/version.json"
 
 
