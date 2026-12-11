@@ -634,11 +634,80 @@ class LabelApp:
                         "latest_version": latest,
                         "current_version": APP_VERSION,
                         "url": data.get("url"),
+                        "download_url": data.get("download_url"),
                     }
                 return {"status": "up_to_date", "version": APP_VERSION}
             return {"status": "offline", "version": APP_VERSION}
         except Exception:
             return {"status": "offline", "version": APP_VERSION}
+
+    def perform_update(self, download_url: str) -> bool:
+        """Lädt das Update herunter, entpackt es und startet die App neu."""
+        if not requests:
+            return False
+            
+        try:
+            # 1. Download
+            response = requests.get(download_url, stream=True, timeout=30)
+            if response.status_code != 200:
+                return False
+                
+            import time
+            temp_dir = Path(tempfile.gettempdir()) / f"etiketten_update_{int(time.time())}"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            zip_path = temp_dir / "update.zip"
+            
+            with open(zip_path, "wb") as f:
+                for chunk in response.iter_content(chunk_size=8192):
+                    f.write(chunk)
+            
+            # 2. Extract
+            import zipfile
+            extract_path = temp_dir / "extracted"
+            with zipfile.ZipFile(zip_path, "r") as z:
+                z.extractall(extract_path)
+            
+            # GitHub Zips haben meist einen Unterordner (z.B. Repo-Name-main)
+            subdirs = [d for d in extract_path.iterdir() if d.is_dir()]
+            source_path = subdirs[0] if subdirs else extract_path
+            
+            # 3. Create Updater Script (Windows specific for now as requested)
+            if sys.platform == "win32":
+                updater_bat = temp_dir / "updater.bat"
+                # Wir nutzen xcopy /E /I /Y um alles zu kopieren
+                # /E kopiert Verzeichnisse und Unterverzeichnisse, einschließlich leerer.
+                # /I Wenn das Ziel nicht vorhanden ist und mehrere Dateien kopiert werden, wird angenommen, dass das Ziel ein Verzeichnis ist.
+                # /Y Unterdrückt die Aufforderung zur Bestätigung, dass eine vorhandene Zieldatei überschrieben werden soll.
+                
+                bat_content = f"""@echo off
+timeout /t 2 /nobreak > nul
+xcopy /E /I /Y "{source_path}\\*" "{APP_DIR}\\"
+start "" /d "{APP_DIR}" pythonw main.py
+(goto) 2>nul & del "%~f0"
+"""
+                updater_bat.write_text(bat_content, encoding="cp850") # Windows Batch encoding
+                
+                # Start updater and exit
+                subprocess.Popen(["cmd.exe", "/c", str(updater_bat)], shell=True)
+                os._exit(0)
+            else:
+                # Linux/Unix (CUPS path)
+                updater_sh = temp_dir / "updater.sh"
+                sh_content = f"""#!/bin/bash
+sleep 2
+cp -r {source_path}/* {APP_DIR}/
+python3 {APP_DIR}/main.py &
+rm -- "$0"
+"""
+                updater_sh.write_text(sh_content)
+                os.chmod(updater_sh, 0o755)
+                subprocess.Popen([str(updater_sh)], shell=True)
+                os._exit(0)
+                
+            return True
+        except Exception as e:
+            print(f"Update failed: {e}")
+            return False
 
     def choose_motif(self, xcf_only: bool = False, allow_multiple: bool = False) -> dict[str, Any]:
         if webview is None or not webview.windows:

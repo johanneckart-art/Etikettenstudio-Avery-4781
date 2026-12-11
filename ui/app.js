@@ -399,6 +399,8 @@ async function startPrint(testPrint) {
   }
 }
 
+let updateData = null;
+
 async function checkUpdates(manual = false) {
   const dot = $("status-dot");
   const text = $("status-text");
@@ -409,15 +411,18 @@ async function checkUpdates(manual = false) {
   try {
     const result = await window.pywebview.api.check_updates();
     if (result.status === "available") {
+      updateData = result;
       dot.className = "status-dot yellow";
-      text.innerHTML = `v${result.latest_version} verfügbar! <a href="${result.url}" target="_blank" class="update-link">Jetzt laden</a>`;
+      text.innerHTML = `v${result.latest_version} verfügbar! <a class="update-link" id="open-update-modal-link">Jetzt laden</a>`;
+      
+      // Link Event Listener
+      document.getElementById("open-update-modal-link").onclick = (e) => {
+          e.preventDefault();
+          showUpdateModal(result);
+      };
+
       if (!manual && state.lastIgnoredVersion !== result.latest_version) {
-        const wantsUpdate = await window.confirm(`Eine neue Version (v${result.latest_version}) ist verfügbar. Jetzt herunterladen?`);
-        if (!wantsUpdate) {
-          state.lastIgnoredVersion = result.latest_version;
-          dot.className = "status-dot grey";
-          text.textContent = "Neuere Version verfügbar!!";
-        }
+        showUpdateModal(result);
       }
     } else if (result.status === "up_to_date") {
       dot.className = "status-dot green";
@@ -433,6 +438,40 @@ async function checkUpdates(manual = false) {
     if (refreshBtn) refreshBtn.classList.remove("spinning");
   }
 }
+
+function showUpdateModal(result) {
+    $("curr-v").textContent = state.version;
+    $("new-v").textContent = result.latest_version;
+    $("update-modal").classList.remove("hidden");
+}
+
+$("update-later-btn").onclick = () => {
+    $("update-modal").classList.add("hidden");
+    state.lastIgnoredVersion = updateData.latest_version;
+    $("status-dot").className = "status-dot grey";
+    $("status-text").textContent = "Neuere Version verfügbar!!";
+};
+
+$("update-now-btn").onclick = async () => {
+    if (!updateData || !updateData.download_url) {
+        showToast("Kein direkter Download-Link verfügbar. Bitte manuell laden.", true);
+        return;
+    }
+    
+    $("update-modal").classList.add("hidden");
+    $("loading-overlay").classList.remove("hidden");
+    
+    try {
+        const success = await window.pywebview.api.perform_update(updateData.download_url);
+        if (!success) {
+            $("loading-overlay").classList.add("hidden");
+            showToast("Update-Download fehlgeschlagen.", true);
+        }
+    } catch (error) {
+        $("loading-overlay").classList.add("hidden");
+        showToast("Fehler beim Update: " + error, true);
+    }
+};
 
 window.addEventListener("pywebviewready", async () => {
   try {
