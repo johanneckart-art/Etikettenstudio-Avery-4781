@@ -32,7 +32,7 @@ try:
 except ImportError:
     requests = None
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 UPDATE_URL = "https://raw.githubusercontent.com/johanneckart-art/Etikettenstudio-Avery-4781/main/version.json"
 
 
@@ -490,12 +490,52 @@ def print_windows(
     sides: str,
 ) -> None:
     from ctypes import wintypes
-    # ... (skipping imports)
+    try:
+        import win32con
+        import win32print
+        import win32ui
+        from PIL import ImageWin
+    except ImportError as exc:
+        raise RuntimeError("Windows-Direktdruck benötigt pywin32 und Pillow.") from exc
+
+    printer_handle = win32print.OpenPrinter(printer["id"])
+    try:
+        mode = win32print.GetPrinter(printer_handle, 2).get("pDevMode")
+        if not mode:
+            raise RuntimeError("Der ausgewählte Druckertreiber stellt keine DEVMODE-Druckeinstellungen bereit.")
+        if sides != "one-sided" and not mode.Fields & win32con.DM_DUPLEX:
+            raise RuntimeError("Der ausgewählte Drucker unterstützt laut Treiber keinen Duplexdruck.")
+        mode.Fields |= win32con.DM_PAPERSIZE | win32con.DM_ORIENTATION
+        if tray_value is not None:
+            mode.Fields |= win32con.DM_DEFAULTSOURCE
+        mode_buffer = _windows_devmode_buffer(mode, tray_value, sides)
+    finally:
+        win32print.ClosePrinter(printer_handle)
+
+    create_dc = ctypes.windll.gdi32.CreateDCW
+    create_dc.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p]
+    create_dc.restype = ctypes.c_void_p
+    hdc = create_dc("WINSPOOL", printer["id"], None, ctypes.byref(mode_buffer))
+    if not hdc:
+        raise ctypes.WinError(ctypes.get_last_error())
     
-    # ...
-    # dpi_x,dpi_y,paper_width,paper_height,offset_x,offset_y retrieval
-    # ...
+    dc = None
+    document_started = False
+    try:
+        dc = win32ui.CreateDCFromHandle(hdc)
+        dpi_x = dc.GetDeviceCaps(win32con.LOGPIXELSX)
+        dpi_y = dc.GetDeviceCaps(win32con.LOGPIXELSY)
+        paper_width = dc.GetDeviceCaps(win32con.PHYSICALWIDTH)
+        paper_height = dc.GetDeviceCaps(win32con.PHYSICALHEIGHT)
+        offset_x = dc.GetDeviceCaps(win32con.PHYSICALOFFSETX)
+        offset_y = dc.GetDeviceCaps(win32con.PHYSICALOFFSETY)
+        
+        if min(dpi_x, dpi_y, paper_width, paper_height) <= 0:
+            raise RuntimeError("Der Druckertreiber meldet ungültige A4-Druckmaße.")
+            
+        expected_width = round(layout.sheet_width_mm * dpi_x / 25.4)
         expected_height = round(layout.sheet_height_mm * dpi_y / 25.4)
+        
         if abs(paper_width - expected_width) > round(dpi_x * 3 / 25.4) or abs(paper_height - expected_height) > round(dpi_y * 3 / 25.4):
             raise RuntimeError("Der Druckertreiber hat A4 Hochformat nicht übernommen. Bitte A4 als Papierformat am Drucker auswählen.")
         
@@ -605,8 +645,8 @@ class LabelApp:
             raise RuntimeError("Der Dateidialog ist nur in der Desktop-Anwendung verfügbar.")
         start = DEFAULT_IMAGE_DIR if DEFAULT_IMAGE_DIR.is_dir() else APP_DIR
         file_types = ("GIMP Dateien (*.xcf)",) if xcf_only else (
-            "Bilddateien (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff)",
             "GIMP Dateien (*.xcf)",
+            "Bilddateien (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff)",
             "Alle Dateien (*.*)",
         )
         selection = webview.windows[0].create_file_dialog(

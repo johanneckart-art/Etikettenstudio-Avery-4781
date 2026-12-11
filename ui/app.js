@@ -455,8 +455,8 @@ window.addEventListener("pywebviewready", async () => {
   }
 });
 
-$("choose-button").addEventListener("click", () => selectMotif(false));
-$("add-motif-btn").addEventListener("click", () => addMotif(false));
+$("choose-button").addEventListener("click", () => selectMotif(true));
+$("add-motif-btn").addEventListener("click", () => addMotif(true));
 $("clear-brush-btn").addEventListener("click", () => {
   state.activeMotifId = null;
   updatePalette();
