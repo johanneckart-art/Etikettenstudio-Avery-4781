@@ -1,7 +1,9 @@
 const state = {
   layout: null,
-  image: null,
-  imageSize: null,
+  motifs: [], // { id, dataUrl, image, path, name }
+  slots: Array(12).fill(null), // Array of motif IDs or null
+  activeMotifId: null,
+  image: null, // Legacy: used for "fill all" mode if only one image
   printers: [],
   selectedPrinter: null,
   selectedSides: "one-sided",
@@ -23,11 +25,26 @@ function showToast(message, error = false) {
   state.toastTimer = setTimeout(() => toast.classList.remove("visible"), 3600);
 }
 
+function showEmptySlot(x, y, width, height) {
+  context.fillStyle = "#f0f2ed";
+  context.fillRect(x, y, width, height);
+  context.strokeStyle = "#d4d9d0";
+  context.setLineDash([3, 4]);
+  context.strokeRect(x + 2, y + 2, width - 4, height - 4);
+  context.setLineDash([]);
+  context.fillStyle = "#a8b19f";
+  context.font = "11px sans-serif";
+  context.textAlign = "center";
+  context.fillText("LEER", x + width / 2, y + height / 2 + 4);
+}
+
 function drawPreview() {
   if (!state.layout) return;
   const layout = state.layout;
   const scale = canvas.width / layout.sheet_width_mm;
   context.clearRect(0, 0, canvas.width, canvas.height);
+  
+  // Background
   context.fillStyle = "#f7f7f3";
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.fillStyle = "#eaede7";
@@ -37,37 +54,195 @@ function drawPreview() {
 
   for (let row = 0; row < layout.rows; row++) {
     for (let column = 0; column < layout.columns; column++) {
+      const slotIndex = row * layout.columns + column;
       const xMm = layout.left_mm + column * (layout.label_width_mm + layout.horizontal_gap_mm) + layout.offset_x_mm;
       const yMm = layout.top_mm + row * (layout.label_height_mm + layout.vertical_gap_mm) + layout.offset_y_mm;
       const x = xMm * scale;
       const y = yMm * scale;
       const width = layout.label_width_mm * scale;
       const height = layout.label_height_mm * scale;
+      
       context.save();
       context.beginPath();
       context.rect(x, y, width, height);
       context.clip();
-      if (state.image) {
-        context.drawImage(state.image, x, y, width, height);
-      } else {
-        context.fillStyle = "#f0f2ed";
-        context.fillRect(x, y, width, height);
-        context.strokeStyle = "#d4d9d0";
-        context.setLineDash([3, 4]);
-        context.strokeRect(x + 2, y + 2, width - 4, height - 4);
-        context.setLineDash([]);
-        context.fillStyle = "#a8b19f";
-        context.font = "11px sans-serif";
-        context.textAlign = "center";
-        context.fillText("MOTIV", x + width / 2, y + height / 2 + 4);
+
+      const motifId = state.slots[slotIndex];
+      const motif = state.motifs.find(m => m.id === motifId);
+      
+      // If we have a specific motif for this slot
+      if (motifId !== "none" && motif && motif.image) {
+        context.drawImage(motif.image, x, y, width, height);
+      } 
+      // Fallback: If no specific assignment (and not explicitly empty)
+      // If only one motif exists, use it for all.
+      // If multiple exist but no assignment, maybe show nothing or first?
+      // The user wants: "standart ist (wenn man nur 1 datei auswählt) einfach auf alle drauf"
+      else if (motifId !== "none" && !motifId && state.motifs.length > 0) {
+        // If all slots are null, and we have motifs, use the first one as default
+        if (state.slots.every(s => s === null)) {
+            if (state.motifs[0].image) {
+                context.drawImage(state.motifs[0].image, x, y, width, height);
+            }
+        } else {
+            // Some slots are assigned, this one is null -> show empty
+            showEmptySlot(x, y, width, height);
+        }
       }
+      else {
+        showEmptySlot(x, y, width, height);
+      }
+      
       context.restore();
+      
+      // Slot border
       context.strokeStyle = "#ccd1c9";
-      context.lineWidth = .7;
+      context.lineWidth = 0.7;
       context.strokeRect(x, y, width, height);
+
+      // Hover effect indicator (optional, but let's keep it clean)
     }
   }
 }
+
+function updatePalette() {
+  const container = $("motif-palette");
+  if (state.motifs.length === 0) {
+    container.innerHTML = '<div class="palette-empty">Noch keine Motive geladen</div>';
+    return;
+  }
+  
+  container.innerHTML = '';
+  
+  // Brush for "Empty"
+  const emptyItem = document.createElement("div");
+  emptyItem.className = `palette-item ${state.activeMotifId === "empty" ? 'active' : ''}`;
+  emptyItem.title = "Etikett leeren (Radiergummi)";
+  emptyItem.style.display = "flex";
+  emptyItem.style.alignItems = "center";
+  emptyItem.style.justifyContent = "center";
+  emptyItem.innerHTML = '<span style="font-size: 20px; color: #646d77;">⌫</span>';
+  emptyItem.onclick = () => {
+    state.activeMotifId = state.activeMotifId === "empty" ? null : "empty";
+    updatePalette();
+  };
+  container.appendChild(emptyItem);
+
+  state.motifs.forEach(motif => {
+    const item = document.createElement("div");
+    item.className = `palette-item ${state.activeMotifId === motif.id ? 'active' : ''}`;
+    item.dataset.id = motif.id;
+    item.title = motif.name;
+    
+    const img = document.createElement("img");
+    img.src = motif.dataUrl;
+    item.appendChild(img);
+    
+    const removeBtn = document.createElement("button");
+    removeBtn.className = "remove-btn";
+    removeBtn.innerHTML = "&times;";
+    removeBtn.onclick = (e) => {
+      e.stopPropagation();
+      removeMotif(motif.id);
+    };
+    item.appendChild(removeBtn);
+    
+    item.onclick = () => {
+      state.activeMotifId = state.activeMotifId === motif.id ? null : motif.id;
+      updatePalette();
+    };
+    
+    container.appendChild(item);
+  });
+}
+
+function removeMotif(id) {
+  state.motifs = state.motifs.filter(m => m.id !== id);
+  // Clear slots using this motif
+  state.slots = state.slots.map(s => s === id ? null : s);
+  if (state.activeMotifId === id) state.activeMotifId = null;
+  updatePalette();
+  drawPreview();
+  renderTrays();
+}
+
+async function addMotif(xcfOnly = false, allowMultiple = true) {
+  try {
+    const result = await window.pywebview.api.choose_motif(xcfOnly, allowMultiple);
+    if (result.cancelled) return;
+    
+    const items = allowMultiple ? result.results : [result.results];
+    
+    for (const item of items) {
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error(`Das Vorschaubild für "${item.name}" konnte nicht dekodiert werden.`));
+        img.src = item.dataUrl;
+      });
+
+      const motifId = Date.now().toString() + Math.random().toString(36).substr(2, 5);
+      const newMotif = {
+        id: motifId,
+        dataUrl: item.dataUrl,
+        image: img,
+        path: item.path,
+        name: item.name,
+        size: item.size
+      };
+      
+      state.motifs.push(newMotif);
+      state.activeMotifId = motifId;
+    }
+    
+    updatePalette();
+    drawPreview();
+    renderTrays();
+    showToast(items.length > 1 ? `${items.length} Motive hinzugefügt.` : `Motiv "${items[0].name}" hinzugefügt.`);
+  } catch (error) {
+    showToast(error.message || String(error), true);
+  }
+}
+
+// Coordinate to Slot mapping
+canvas.addEventListener("click", (event) => {
+  if (!state.layout) return;
+  
+  const rect = canvas.getBoundingClientRect();
+  const scale = canvas.width / rect.width;
+  const clickX = (event.clientX - rect.left) * scale;
+  const clickY = (event.clientY - rect.top) * scale;
+  
+  const layout = state.layout;
+  const mmScale = canvas.width / layout.sheet_width_mm;
+  
+  for (let row = 0; row < layout.rows; row++) {
+    for (let column = 0; column < layout.columns; column++) {
+      const slotIndex = row * layout.columns + column;
+      const xMm = layout.left_mm + column * (layout.label_width_mm + layout.horizontal_gap_mm) + layout.offset_x_mm;
+      const yMm = layout.top_mm + row * (layout.label_height_mm + layout.vertical_gap_mm) + layout.offset_y_mm;
+      const x = xMm * mmScale;
+      const y = yMm * mmScale;
+      const width = layout.label_width_mm * mmScale;
+      const height = layout.label_height_mm * mmScale;
+      
+      if (clickX >= x && clickX <= x + width && clickY >= y && clickY <= y + height) {
+        // Toggle or assign
+        if (state.activeMotifId === "empty") {
+          state.slots[slotIndex] = "none"; // Explicitly empty
+        } else if (state.activeMotifId) {
+          state.slots[slotIndex] = state.activeMotifId;
+        } else {
+          // No active motif: if already set, maybe clear it? 
+          // User said "man kann auch nichts auswählen dann kann man einfach ein leeres etikett machen"
+          state.slots[slotIndex] = null; 
+        }
+        drawPreview();
+        return;
+      }
+    }
+  }
+});
 
 function renderPrinters(printers, preferred = null) {
   state.printers = printers || [];
@@ -105,7 +280,7 @@ function renderTrays() {
     return;
   }
   $("test-button").disabled = false;
-  $("print-button").disabled = !state.image;
+  $("print-button").disabled = state.motifs.length === 0;
   if (printer.trays && printer.trays.length) {
     for (const tray of printer.trays) {
       const option = document.createElement("option");
@@ -164,32 +339,7 @@ function renderSides(printer) {
 }
 
 async function selectMotif(xcfOnly = false) {
-  try {
-    const result = await window.pywebview.api.choose_motif(xcfOnly);
-    if (result.cancelled) return;
-    const img = new Image();
-    await new Promise((resolve, reject) => {
-      img.onload = resolve;
-      img.onerror = () => reject(new Error("Das Vorschaubild konnte nicht dekodiert werden."));
-      img.src = result.dataUrl;
-    });
-    if (!img.naturalWidth || !img.naturalHeight) {
-      throw new Error("Das Motiv enthält kein anzeigbares Bild.");
-    }
-    state.image = img;
-    state.imageSize = result.size;
-    $("file-info").classList.remove("hidden");
-    $("file-name").textContent = result.path.split(/[\\/]/).pop();
-    $("file-size").textContent = `${result.size[0]} × ${result.size[1]} px`;
-    $("file-type").textContent = result.path.split(".").pop().toUpperCase();
-    $("picker-title").textContent = "Anderes Motiv wählen";
-    $("preview-status").textContent = "Motiv geladen · wird auf alle 12 Etiketten verteilt.";
-    renderTrays();
-    drawPreview();
-  } catch (error) {
-    $("preview-status").textContent = "Motiv konnte nicht geladen werden.";
-    showToast(error.message || String(error), true);
-  }
+  await addMotif(xcfOnly);
 }
 
 let updateTimer;
@@ -217,12 +367,34 @@ async function startPrint(testPrint) {
     const printerId = $("printer-select").value || null;
     const trayValue = $("tray-select").value || null;
     const sides = $("sides-select").value || "one-sided";
-    const result = await window.pywebview.api.print_sheet(printerId, testPrint, trayValue, sides);
+    
+    // Prepare slots data for backend
+    // If only one motif and slots are empty, use that one for all
+    let slotsToSend = [...state.slots];
+    if (state.motifs.length === 1 && slotsToSend.every(s => s === null)) {
+      slotsToSend.fill(state.motifs[0].id);
+    }
+    // Convert "none" to null for backend (which should treat None as empty)
+    slotsToSend = slotsToSend.map(s => s === "none" ? null : s);
+    
+    const motifData = state.motifs.map(m => ({
+      id: m.id,
+      path: m.path
+    }));
+    
+    const result = await window.pywebview.api.print_sheet(
+      printerId, 
+      testPrint, 
+      trayValue, 
+      sides, 
+      motifData, 
+      slotsToSend
+    );
     showToast(`${result.testPrint ? "Testbogen" : "Etikettenbogen"} an ${result.printer} gesendet.`);
   } catch (error) {
     showToast(error.message || String(error), true);
   } finally {
-    button.disabled = !state.image && !testPrint;
+    button.disabled = state.motifs.length === 0 && !testPrint;
     if (testPrint && state.printers.length) $("test-button").disabled = false;
   }
 }
@@ -276,13 +448,19 @@ window.addEventListener("pywebviewready", async () => {
     if (initial.message) showToast(initial.message);
     drawPreview();
     checkUpdates(false);
-    await selectMotif(true);
+    // Automatischer Import-Dialog für XCF-Dateien bei Start
+    setTimeout(() => addMotif(true, true), 500);
   } catch (error) {
     showToast(error.message || String(error), true);
   }
 });
 
 $("choose-button").addEventListener("click", () => selectMotif(false));
+$("add-motif-btn").addEventListener("click", () => addMotif(false));
+$("clear-brush-btn").addEventListener("click", () => {
+  state.activeMotifId = null;
+  updatePalette();
+});
 $("manual-update").addEventListener("click", () => checkUpdates(true));
 $("refresh-update-btn").addEventListener("click", () => checkUpdates(true));
 $("offset-x").addEventListener("input", () => { clearTimeout(updateTimer); updateTimer = setTimeout(saveOffsets, 200); });
